@@ -342,9 +342,11 @@ class MainActivity : AppCompatActivity() {
         addSpace(12)
 
         addCard(
-            "▣  Your Gallery",
-            "Memories, organized beautifully"
-        )
+    "▣  Your Gallery",
+    "Memories, organized beautifully"
+) {
+    openGallery()
+        }
 
         addCard(
             "▶  Banbhan Studio",
@@ -409,7 +411,11 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun addCard(title: String, subtitle: String) {
+    private fun addCard(
+    title: String,
+    subtitle: String,
+    onClick: (() -> Unit)? = null
+) {
         val card = LinearLayout(this)
         card.orientation = LinearLayout.VERTICAL
         card.setPadding(18, 18, 18, 18)
@@ -440,6 +446,8 @@ class MainActivity : AppCompatActivity() {
 
         params.bottomMargin = 14
 
-        content.addView(card, params)
+        if (onClick != null) {
+    card.setOnClickListener {
+        onClick()
     }
-}
+        }
