@@ -1,22 +1,26 @@
+
 package com.example.helloworld
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -33,11 +37,14 @@ class MainActivity : AppCompatActivity() {
 
     private val permissionCode = 100
 
+    private var selectedFolder = "All media"
+
     data class MediaItem(
         val id: Long,
         val uri: Uri,
         val isVideo: Boolean,
-        val dateAdded: Long
+        val dateAdded: Long,
+        val folder: String
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,10 +111,7 @@ class MainActivity : AppCompatActivity() {
                         "Banbhan Studio",
                         "Your video editing workspace."
                     )
-                    "Player" -> showPage(
-                        "Banbhan Player",
-                        "Your music and video player."
-                    )
+                    "Player" -> openGallery()
                     "Safe" -> showPage(
                         "Safe Folder",
                         "Your private media space."
@@ -168,12 +172,12 @@ class MainActivity : AppCompatActivity() {
         addText("Your Gallery", 28f, white, true)
         addSpace(8)
         addText(
-            "Photos and videos on your phone",
+            "Browse your photos and videos by folder",
             14f,
             muted,
             false
         )
-        addSpace(20)
+        addSpace(16)
 
         val mediaItems = loadMedia()
 
@@ -187,13 +191,83 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Horizontal folder selector
+        val folderScroll = HorizontalScrollView(this)
+        folderScroll.isHorizontalScrollBarEnabled = false
+
+        val folderRow = LinearLayout(this)
+        folderRow.orientation = LinearLayout.HORIZONTAL
+
+        val folders = mutableListOf("All media")
+        folders.addAll(
+            mediaItems.map { it.folder }.distinct().sorted()
+        )
+
+        for (folder in folders) {
+            val folderButton = TextView(this)
+
+            folderButton.text = folder
+            folderButton.textSize = 13f
+            folderButton.setTextColor(
+                if (folder == selectedFolder) bg else white
+            )
+            folderButton.gravity = Gravity.CENTER
+            folderButton.setPadding(18, 12, 18, 12)
+
+            val shape = GradientDrawable()
+            shape.cornerRadius = 40f
+            shape.setColor(
+                if (folder == selectedFolder) accent else cardBg
+            )
+            folderButton.background = shape
+
+            val params = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            params.rightMargin = 10
+
+            folderRow.addView(folderButton, params)
+
+            folderButton.setOnClickListener {
+                selectedFolder = folder
+                showGallery()
+            }
+        }
+
+        folderScroll.addView(folderRow)
+        content.addView(
+            folderScroll,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        addSpace(16)
+
+        val filteredItems =
+            if (selectedFolder == "All media") {
+                mediaItems
+            } else {
+                mediaItems.filter { it.folder == selectedFolder }
+            }
+
+        addText(
+            "$selectedFolder (${filteredItems.size})",
+            16f,
+            white,
+            true
+        )
+        addSpace(12)
+
         val grid = GridLayout(this)
         grid.columnCount = 3
 
         val screenWidth = resources.displayMetrics.widthPixels
         val itemSize = (screenWidth - 48) / 3
 
-        for (item in mediaItems) {
+        for (item in filteredItems) {
             val imageView = ImageView(this)
 
             imageView.scaleType = ImageView.ScaleType.CENTER_CROP
@@ -226,7 +300,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             val params = GridLayout.LayoutParams()
-
             params.width = itemSize
             params.height = itemSize
             params.setMargins(2, 2, 2, 2)
@@ -234,26 +307,10 @@ class MainActivity : AppCompatActivity() {
             grid.addView(imageView, params)
 
             imageView.setOnClickListener {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW)
-
-                    intent.setDataAndType(
-                        item.uri,
-                        if (item.isVideo) "video/*" else "image/*"
-                    )
-
-                    intent.addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-
-                    startActivity(intent)
-
-                } catch (e: Exception) {
-                    Toast.makeText(
-                        this,
-                        "Unable to open this media.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                if (item.isVideo) {
+                    openVideo(item.uri)
+                } else {
+                    openPhoto(item.uri)
                 }
             }
         }
@@ -262,8 +319,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadMedia(): ArrayList<MediaItem> {
-
         val mediaList = ArrayList<MediaItem>()
+
+        val folderColumn = if (Build.VERSION.SDK_INT >= 29) {
+            MediaStore.MediaColumns.RELATIVE_PATH
+        } else {
+            MediaStore.MediaColumns.DATA
+        }
 
         try {
             val imageUri =
@@ -271,7 +333,8 @@ class MainActivity : AppCompatActivity() {
 
             val imageProjection = arrayOf(
                 MediaStore.Images.Media._ID,
-                MediaStore.Images.Media.DATE_ADDED
+                MediaStore.Images.Media.DATE_ADDED,
+                folderColumn
             )
 
             val imageCursor = contentResolver.query(
@@ -283,21 +346,23 @@ class MainActivity : AppCompatActivity() {
             )
 
             imageCursor?.use { cursor ->
-
                 val idColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Images.Media._ID
                 )
-
                 val dateColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Images.Media.DATE_ADDED
+                )
+                val folderIndex = cursor.getColumnIndexOrThrow(
+                    folderColumn
                 )
 
                 var count = 0
 
-                while (cursor.moveToNext() && count < 100) {
-
+                while (cursor.moveToNext() && count < 200) {
                     val id = cursor.getLong(idColumn)
                     val date = cursor.getLong(dateColumn)
+                    val path = cursor.getString(folderIndex) ?: ""
+                    val folder = getFolderName(path)
 
                     val uri = Uri.withAppendedPath(
                         imageUri,
@@ -305,13 +370,11 @@ class MainActivity : AppCompatActivity() {
                     )
 
                     mediaList.add(
-                        MediaItem(id, uri, false, date)
+                        MediaItem(id, uri, false, date, folder)
                     )
-
                     count++
                 }
             }
-
         } catch (e: Exception) {
             Toast.makeText(
                 this,
@@ -326,7 +389,8 @@ class MainActivity : AppCompatActivity() {
 
             val videoProjection = arrayOf(
                 MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.DATE_ADDED
+                MediaStore.Video.Media.DATE_ADDED,
+                folderColumn
             )
 
             val videoCursor = contentResolver.query(
@@ -338,21 +402,23 @@ class MainActivity : AppCompatActivity() {
             )
 
             videoCursor?.use { cursor ->
-
                 val idColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Video.Media._ID
                 )
-
                 val dateColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Video.Media.DATE_ADDED
+                )
+                val folderIndex = cursor.getColumnIndexOrThrow(
+                    folderColumn
                 )
 
                 var count = 0
 
-                while (cursor.moveToNext() && count < 100) {
-
+                while (cursor.moveToNext() && count < 200) {
                     val id = cursor.getLong(idColumn)
                     val date = cursor.getLong(dateColumn)
+                    val path = cursor.getString(folderIndex) ?: ""
+                    val folder = getFolderName(path)
 
                     val uri = Uri.withAppendedPath(
                         videoUri,
@@ -360,13 +426,11 @@ class MainActivity : AppCompatActivity() {
                     )
 
                     mediaList.add(
-                        MediaItem(id, uri, true, date)
+                        MediaItem(id, uri, true, date, folder)
                     )
-
                     count++
                 }
             }
-
         } catch (e: Exception) {
             Toast.makeText(
                 this,
@@ -376,8 +440,98 @@ class MainActivity : AppCompatActivity() {
         }
 
         mediaList.sortByDescending { it.dateAdded }
-
         return mediaList
+    }
+
+    private fun getFolderName(path: String): String {
+        val cleanedPath = path.trimEnd('/')
+
+        return if (cleanedPath.isEmpty()) {
+            "Other"
+        } else {
+            cleanedPath.substringAfterLast('/')
+        }
+    }
+
+    private fun openPhoto(uri: Uri) {
+        content.removeAllViews()
+
+        addBackButton("← Back to Gallery") {
+            showGallery()
+        }
+
+        addText("Photo Viewer", 24f, white, true)
+        addSpace(12)
+
+        val imageView = ImageView(this)
+        imageView.setImageURI(uri)
+        imageView.scaleType = ImageView.ScaleType.FIT_CENTER
+
+        content.addView(
+            imageView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(500)
+            )
+        )
+    }
+
+    private fun openVideo(uri: Uri) {
+        content.removeAllViews()
+
+        addBackButton("← Back to Gallery") {
+            showGallery()
+        }
+
+        addText("Banbhan Video Player", 24f, white, true)
+        addSpace(12)
+
+        val videoView = VideoView(this)
+
+        val controller = MediaController(this)
+        controller.setAnchorView(videoView)
+        videoView.setMediaController(controller)
+
+        videoView.setVideoURI(uri)
+
+        content.addView(
+            videoView,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(420)
+            )
+        )
+
+        videoView.setOnPreparedListener {
+            videoView.start()
+        }
+
+        videoView.setOnErrorListener { _, _, _ ->
+            Toast.makeText(
+                this,
+                "This video format could not be played.",
+                Toast.LENGTH_LONG
+            ).show()
+            true
+        }
+    }
+
+    private fun addBackButton(
+        label: String,
+        action: () -> Unit
+    ) {
+        val button = TextView(this)
+
+        button.text = label
+        button.textSize = 16f
+        button.setTextColor(accent)
+        button.setPadding(0, 8, 0, 16)
+
+        content.addView(button)
+
+        button.setOnClickListener {
+            action()
+        }
     }
 
     private fun showHome() {
@@ -489,21 +643,18 @@ class MainActivity : AppCompatActivity() {
         card.setPadding(18, 18, 18, 18)
 
         val shape = GradientDrawable()
-
         shape.setColor(cardBg)
         shape.cornerRadius = 32f
 
         card.background = shape
 
         val titleView = TextView(this)
-
         titleView.text = title
         titleView.textSize = 18f
         titleView.setTextColor(white)
         titleView.typeface = Typeface.DEFAULT_BOLD
 
         val subtitleView = TextView(this)
-
         subtitleView.text = subtitle
         subtitleView.textSize = 13f
         subtitleView.setTextColor(muted)
@@ -517,7 +668,6 @@ class MainActivity : AppCompatActivity() {
         )
 
         params.bottomMargin = 14
-
         content.addView(card, params)
 
         if (onClick != null) {
@@ -525,5 +675,9 @@ class MainActivity : AppCompatActivity() {
                 onClick()
             }
         }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
     }
 }
