@@ -5,9 +5,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
@@ -68,17 +66,17 @@ class MainActivity : AppCompatActivity() {
 
             if (video != null && bar != null && !isSeeking) {
                 try {
-                    val duration = video.duration
-
-                    if (duration > 0) {
-                        bar.max = duration
+                    if (video.duration > 0) {
+                        bar.max = video.duration
                         bar.progress = video.currentPosition
                     }
                 } catch (_: Exception) {
                 }
             }
 
-            handler.postDelayed(this, 500)
+            if (videoView != null) {
+                handler.postDelayed(this, 500)
+            }
         }
     }
 
@@ -91,7 +89,7 @@ class MainActivity : AppCompatActivity() {
 
         content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
-        content.setPadding(18, 24, 18, 20)
+        content.setPadding(dp(18), dp(24), dp(18), dp(20))
 
         val scroll = ScrollView(this)
         scroll.addView(content)
@@ -106,7 +104,7 @@ class MainActivity : AppCompatActivity() {
         nav.gravity = Gravity.CENTER
         nav.setBackgroundColor(cardBg)
 
-        root.addView(nav, LinearLayout.LayoutParams(-1, 65))
+        root.addView(nav, LinearLayout.LayoutParams(-1, dp(65)))
 
         setContentView(root)
 
@@ -116,13 +114,15 @@ class MainActivity : AppCompatActivity() {
 
         for (tab in tabs) {
             val button = TextView(this)
-
             button.text = tab
             button.textSize = 11f
             button.setTextColor(accent)
             button.gravity = Gravity.CENTER
 
-            nav.addView(button, LinearLayout.LayoutParams(0, 65, 1f))
+            nav.addView(
+                button,
+                LinearLayout.LayoutParams(0, -1, 1f)
+            )
 
             button.setOnClickListener {
                 when (tab) {
@@ -173,6 +173,12 @@ class MainActivity : AppCompatActivity() {
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         ) {
             showGallery()
+        } else {
+            Toast.makeText(
+                this,
+                "Storage permission is required.",
+                Toast.LENGTH_SHORT
+            ).show()
         }
     }
 
@@ -231,10 +237,7 @@ class MainActivity : AppCompatActivity() {
                     list.add(
                         MediaItem(
                             id,
-                            Uri.withAppendedPath(
-                                imageUri,
-                                id.toString()
-                            ),
+                            Uri.withAppendedPath(imageUri, id.toString()),
                             false,
                             if (folder.isEmpty()) "Other" else folder,
                             name
@@ -292,10 +295,7 @@ class MainActivity : AppCompatActivity() {
                     list.add(
                         MediaItem(
                             id,
-                            Uri.withAppendedPath(
-                                videoUri,
-                                id.toString()
-                            ),
+                            Uri.withAppendedPath(videoUri, id.toString()),
                             true,
                             if (folder.isEmpty()) "Other" else folder,
                             name
@@ -348,14 +348,14 @@ class MainActivity : AppCompatActivity() {
 
             button.text = folder
             button.textSize = 13f
-            button.setPadding(18, 12, 18, 12)
+            button.setPadding(dp(18), dp(12), dp(18), dp(12))
 
             button.setTextColor(
                 if (folder == selectedFolder) bg else white
             )
 
             val shape = GradientDrawable()
-            shape.cornerRadius = 40f
+            shape.cornerRadius = dp(40).toFloat()
             shape.setColor(
                 if (folder == selectedFolder) accent else cardBg
             )
@@ -363,7 +363,7 @@ class MainActivity : AppCompatActivity() {
             button.background = shape
 
             val params = LinearLayout.LayoutParams(-2, -2)
-            params.rightMargin = 8
+            params.rightMargin = dp(8)
 
             folderRow.addView(button, params)
 
@@ -400,14 +400,12 @@ class MainActivity : AppCompatActivity() {
         grid.columnCount = 3
 
         val size =
-            (resources.displayMetrics.widthPixels - 50) / 3
+            (resources.displayMetrics.widthPixels - dp(50)) / 3
 
         for (item in filtered) {
             val image = ImageView(this)
 
-            image.scaleType =
-                ImageView.ScaleType.CENTER_CROP
-
+            image.scaleType = ImageView.ScaleType.CENTER_CROP
             image.setBackgroundColor(cardBg)
 
             try {
@@ -437,7 +435,7 @@ class MainActivity : AppCompatActivity() {
             val params = GridLayout.LayoutParams()
             params.width = size
             params.height = size
-            params.setMargins(2, 2, 2, 2)
+            params.setMargins(dp(2), dp(2), dp(2), dp(2))
 
             grid.addView(image, params)
 
@@ -466,6 +464,8 @@ class MainActivity : AppCompatActivity() {
         addText("Banbhan Photo Viewer", 22f, white, true)
         addSpace(12)
 
+        if (mediaList.isEmpty()) return
+
         val item = mediaList[currentIndex]
 
         val image = ImageView(this)
@@ -485,14 +485,7 @@ class MainActivity : AppCompatActivity() {
         controls.gravity = Gravity.CENTER
 
         addControl(controls, "Previous") {
-            currentIndex =
-                (currentIndex - 1 + mediaList.size) % mediaList.size
-
-            while (mediaList[currentIndex].isVideo) {
-                currentIndex =
-                    (currentIndex - 1 + mediaList.size) % mediaList.size
-            }
-
+            moveToPhoto(-1)
             showPhotoViewer()
         }
 
@@ -501,13 +494,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         addControl(controls, "Next") {
-            currentIndex = (currentIndex + 1) % mediaList.size
-
-            while (mediaList[currentIndex].isVideo) {
-                currentIndex =
-                    (currentIndex + 1) % mediaList.size
-            }
-
+            moveToPhoto(1)
             showPhotoViewer()
         }
 
@@ -518,9 +505,32 @@ class MainActivity : AppCompatActivity() {
         content.addView(controls)
     }
 
+    private fun moveToPhoto(direction: Int) {
+        if (mediaList.isEmpty()) return
+
+        var index = currentIndex
+
+        repeat(mediaList.size) {
+            index = (index + direction + mediaList.size) % mediaList.size
+
+            if (!mediaList[index].isVideo) {
+                currentIndex = index
+                return
+            }
+        }
+
+        Toast.makeText(
+            this,
+            "No other photos found.",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     private fun showVideoPlayer() {
         stopCurrentVideo()
         content.removeAllViews()
+
+        if (mediaList.isEmpty()) return
 
         val item = mediaList[currentIndex]
 
@@ -549,14 +559,7 @@ class MainActivity : AppCompatActivity() {
         video.setOnPreparedListener { player ->
             preparedPlayer = player
 
-            if (Build.VERSION.SDK_INT >= 23) {
-                try {
-                    player.setPlaybackParams(
-                        PlaybackParams().setSpeed(playbackSpeed)
-                    )
-                } catch (_: Exception) {
-                }
-            }
+            applyPlaybackSpeed(playbackSpeed)
 
             video.start()
 
@@ -726,4 +729,301 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-       
+        addControl(displayControls, "Brightness +") {
+            setBrightness(
+                (getBrightness() + 0.1f).coerceAtMost(1f)
+            )
+        }
+
+        addControl(displayControls, "Fullscreen") {
+            toggleFullscreen()
+        }
+
+        content.addView(displayControls)
+
+        addSpace(8)
+
+        addControl(content, "Next Video") {
+            moveToNextVideo()
+        }
+
+        addControl(content, "Share Video") {
+            shareMedia(item.uri, "video/*")
+        }
+    }
+
+    private fun moveToNextVideo() {
+        if (mediaList.isEmpty()) return
+
+        var index = currentIndex
+
+        repeat(mediaList.size) {
+            index = (index + 1) % mediaList.size
+
+            if (mediaList[index].isVideo) {
+                currentIndex = index
+                showVideoPlayer()
+                return
+            }
+        }
+
+        Toast.makeText(
+            this,
+            "No other videos found.",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun applyPlaybackSpeed(speed: Float) {
+        if (Build.VERSION.SDK_INT >= 23) {
+            try {
+                preparedPlayer?.setPlaybackParams(
+                    PlaybackParams().setSpeed(speed)
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun setBrightness(value: Float) {
+        val params = window.attributes
+        params.screenBrightness = value.coerceIn(0.05f, 1f)
+        window.attributes = params
+    }
+
+    private fun getBrightness(): Float {
+        val brightness = window.attributes.screenBrightness
+
+        return if (brightness < 0f) {
+            0.5f
+        } else {
+            brightness
+        }
+    }
+
+    private fun toggleFullscreen() {
+        isFullscreen = !isFullscreen
+
+        if (isFullscreen) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_FULLSCREEN,
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+            )
+        } else {
+            window.clearFlags(
+                WindowManager.LayoutParams.FLAG_FULLSCREEN
+            )
+        }
+    }
+
+    private fun stopCurrentVideo() {
+        handler.removeCallbacks(progressRunnable)
+
+        try {
+            videoView?.stopPlayback()
+        } catch (_: Exception) {
+        }
+
+        videoView = null
+        preparedPlayer = null
+        seekBar = null
+        isSeeking = false
+        longPressActive = false
+    }
+
+    private fun shareMedia(uri: Uri, type: String) {
+        try {
+            val intent = Intent(Intent.ACTION_SEND)
+            intent.type = type
+            intent.putExtra(Intent.EXTRA_STREAM, uri)
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+            startActivity(
+                Intent.createChooser(intent, "Share media")
+            )
+        } catch (_: Exception) {
+            Toast.makeText(
+                this,
+                "Unable to share media.",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private fun showHome() {
+        stopCurrentVideo()
+        content.removeAllViews()
+
+        addText("BANBHAN", 14f, accent, true)
+        addSpace(18)
+
+        addText("Welcome Home", 30f, white, true)
+        addSpace(8)
+
+        addText(
+            "Your photos, videos and creativity in one place.",
+            15f,
+            muted,
+            false
+        )
+
+        addSpace(24)
+
+        addControl(content, "Open Gallery") {
+            openGallery()
+        }
+
+        addSpace(12)
+
+        addControl(content, "Open Video Player") {
+            openGallery()
+        }
+
+        addSpace(12)
+
+        addControl(content, "Banbhan Studio") {
+            showPage(
+                "Banbhan Studio",
+                "Your creative workspace."
+            )
+        }
+
+        addSpace(12)
+
+        addControl(content, "Safe Folder") {
+            showPage(
+                "Safe Folder",
+                "Your private media space."
+            )
+        }
+
+        addSpace(24)
+
+        addText(
+            "BANBHAN GALLERY",
+            12f,
+            muted,
+            true
+        )
+    }
+
+    private fun showPage(title: String, description: String) {
+        stopCurrentVideo()
+        content.removeAllViews()
+
+        addBackButton {
+            showHome()
+        }
+
+        addSpace(12)
+
+        addText(title, 28f, white, true)
+        addSpace(12)
+
+        addText(description, 16f, muted, false)
+        addSpace(20)
+
+        addText(
+            "This section is ready for future features.",
+            14f,
+            accent,
+            false
+        )
+    }
+
+    private fun addBackButton(action: () -> Unit) {
+        val button = TextView(this)
+
+        button.text = "← Back"
+        button.textSize = 16f
+        button.setTextColor(accent)
+        button.setPadding(dp(8), dp(8), dp(8), dp(8))
+
+        content.addView(
+            button,
+            LinearLayout.LayoutParams(-2, -2)
+        )
+
+        button.setOnClickListener {
+            action()
+        }
+    }
+
+    private fun addText(
+        text: String,
+        size: Float,
+        color: Int,
+        bold: Boolean
+    ) {
+        val view = TextView(this)
+
+        view.text = text
+        view.textSize = size
+        view.setTextColor(color)
+
+        if (bold) {
+            view.setTypeface(null, android.graphics.Typeface.BOLD)
+        }
+
+        content.addView(
+            view,
+            LinearLayout.LayoutParams(-1, -2)
+        )
+    }
+
+    private fun addSpace(height: Int) {
+        val space = View(this)
+
+        content.addView(
+            space,
+            LinearLayout.LayoutParams(-1, dp(height))
+        )
+    }
+
+    private fun addControl(
+        parent: LinearLayout,
+        text: String,
+        action: () -> Unit
+    ) {
+        val button = TextView(this)
+
+        button.text = text
+        button.textSize = 13f
+        button.setTextColor(white)
+        button.gravity = Gravity.CENTER
+        button.setPadding(dp(12), dp(10), dp(12), dp(10))
+
+        val shape = GradientDrawable()
+        shape.cornerRadius = dp(12).toFloat()
+        shape.setColor(cardBg)
+
+        button.background = shape
+
+        val params = LinearLayout.LayoutParams(-2, -2)
+        params.setMargins(dp(3), dp(3), dp(3), dp(3))
+
+        parent.addView(button, params)
+
+        button.setOnClickListener {
+            action()
+        }
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * resources.displayMetrics.density).toInt()
+    }
+
+    override fun onPause() {
+        super.onPause()
+
+        try {
+            videoView?.pause()
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun onDestroy() {
+        stopCurrentVideo()
+        super.onDestroy()
+    }
+}
