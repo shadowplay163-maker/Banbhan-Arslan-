@@ -12,8 +12,8 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
-import android.widget.Button
 import android.widget.GridLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.MediaController
@@ -172,7 +172,7 @@ class MainActivity : AppCompatActivity() {
         addText("Your Gallery", 28f, white, true)
         addSpace(8)
         addText(
-            "Browse your photos and videos by folder",
+            "Browse photos and videos by folder",
             14f,
             muted,
             false
@@ -191,7 +191,6 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Horizontal folder selector
         val folderScroll = HorizontalScrollView(this)
         folderScroll.isHorizontalScrollBarEnabled = false
 
@@ -219,6 +218,7 @@ class MainActivity : AppCompatActivity() {
             shape.setColor(
                 if (folder == selectedFolder) accent else cardBg
             )
+
             folderButton.background = shape
 
             val params = LinearLayout.LayoutParams(
@@ -236,6 +236,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         folderScroll.addView(folderRow)
+
         content.addView(
             folderScroll,
             LinearLayout.LayoutParams(
@@ -250,7 +251,9 @@ class MainActivity : AppCompatActivity() {
             if (selectedFolder == "All media") {
                 mediaItems
             } else {
-                mediaItems.filter { it.folder == selectedFolder }
+                mediaItems.filter {
+                    it.folder == selectedFolder
+                }
             }
 
         addText(
@@ -259,6 +262,7 @@ class MainActivity : AppCompatActivity() {
             white,
             true
         )
+
         addSpace(12)
 
         val grid = GridLayout(this)
@@ -321,11 +325,12 @@ class MainActivity : AppCompatActivity() {
     private fun loadMedia(): ArrayList<MediaItem> {
         val mediaList = ArrayList<MediaItem>()
 
-        val folderColumn = if (Build.VERSION.SDK_INT >= 29) {
-            MediaStore.MediaColumns.RELATIVE_PATH
-        } else {
-            MediaStore.MediaColumns.DATA
-        }
+        val folderColumn =
+            if (Build.VERSION.SDK_INT >= 29) {
+                MediaStore.MediaColumns.RELATIVE_PATH
+            } else {
+                MediaStore.MediaColumns.DATA
+            }
 
         try {
             val imageUri =
@@ -349,9 +354,11 @@ class MainActivity : AppCompatActivity() {
                 val idColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Images.Media._ID
                 )
+
                 val dateColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Images.Media.DATE_ADDED
                 )
+
                 val folderIndex = cursor.getColumnIndexOrThrow(
                     folderColumn
                 )
@@ -370,8 +377,15 @@ class MainActivity : AppCompatActivity() {
                     )
 
                     mediaList.add(
-                        MediaItem(id, uri, false, date, folder)
+                        MediaItem(
+                            id,
+                            uri,
+                            false,
+                            date,
+                            folder
+                        )
                     )
+
                     count++
                 }
             }
@@ -405,9 +419,11 @@ class MainActivity : AppCompatActivity() {
                 val idColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Video.Media._ID
                 )
+
                 val dateColumn = cursor.getColumnIndexOrThrow(
                     MediaStore.Video.Media.DATE_ADDED
                 )
+
                 val folderIndex = cursor.getColumnIndexOrThrow(
                     folderColumn
                 )
@@ -426,8 +442,15 @@ class MainActivity : AppCompatActivity() {
                     )
 
                     mediaList.add(
-                        MediaItem(id, uri, true, date, folder)
+                        MediaItem(
+                            id,
+                            uri,
+                            true,
+                            date,
+                            folder
+                        )
                     )
+
                     count++
                 }
             }
@@ -440,6 +463,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         mediaList.sortByDescending { it.dateAdded }
+
         return mediaList
     }
 
@@ -460,7 +484,7 @@ class MainActivity : AppCompatActivity() {
             showGallery()
         }
 
-        addText("Photo Viewer", 24f, white, true)
+        addText("Banbhan Photo Viewer", 24f, white, true)
         addSpace(12)
 
         val imageView = ImageView(this)
@@ -668,6 +692,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         params.bottomMargin = 14
+
         content.addView(card, params)
 
         if (onClick != null) {
@@ -678,6 +703,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun dp(value: Int): Int {
-        return (value * resources.displayMetrics.density).toInt()
+        return (
+            value * resources.displayMetrics.density
+        ).toInt()
     }
 }
