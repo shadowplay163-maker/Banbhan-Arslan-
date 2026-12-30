@@ -416,38 +416,41 @@ class MainActivity : AppCompatActivity() {
     subtitle: String,
     onClick: (() -> Unit)? = null
 ) {
-        val card = LinearLayout(this)
-        card.orientation = LinearLayout.VERTICAL
-        card.setPadding(18, 18, 18, 18)
+    val card = LinearLayout(this)
+    card.orientation = LinearLayout.VERTICAL
+    card.setPadding(18, 18, 18, 18)
 
-        val shape = GradientDrawable()
-        shape.setColor(cardBg)
-        shape.cornerRadius = 32f
-        card.background = shape
+    val shape = GradientDrawable()
+    shape.setColor(cardBg)
+    shape.cornerRadius = 32f
+    card.background = shape
 
-        val titleView = TextView(this)
-        titleView.text = title
-        titleView.textSize = 18f
-        titleView.setTextColor(white)
-        titleView.typeface = Typeface.DEFAULT_BOLD
+    val titleView = TextView(this)
+    titleView.text = title
+    titleView.textSize = 18f
+    titleView.setTextColor(white)
+    titleView.typeface = Typeface.DEFAULT_BOLD
 
-        val subtitleView = TextView(this)
-        subtitleView.text = subtitle
-        subtitleView.textSize = 13f
-        subtitleView.setTextColor(muted)
+    val subtitleView = TextView(this)
+    subtitleView.text = subtitle
+    subtitleView.textSize = 13f
+    subtitleView.setTextColor(muted)
 
-        card.addView(titleView)
-        card.addView(subtitleView)
+    card.addView(titleView)
+    card.addView(subtitleView)
 
-        val params = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
+    val params = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        LinearLayout.LayoutParams.WRAP_CONTENT
+    )
 
-        params.bottomMargin = 14
+    params.bottomMargin = 14
 
-        if (onClick != null) {
-    card.setOnClickListener {
-        onClick()
-    }
+    content.addView(card, params)
+
+    if (onClick != null) {
+        card.setOnClickListener {
+            onClick()
         }
+    }
+    }
