@@ -1,4 +1,3 @@
-
 package com.example.helloworld
 
 import android.Manifest
@@ -15,6 +14,7 @@ import android.view.View
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         content.orientation = LinearLayout.VERTICAL
         content.setPadding(24, 28, 24, 20)
 
-        val scroll = android.widget.ScrollView(this)
+        val scroll = ScrollView(this)
         scroll.addView(content)
 
         root.addView(
@@ -84,6 +84,7 @@ class MainActivity : AppCompatActivity() {
 
         for (tab in tabs) {
             val button = TextView(this)
+
             button.text = tab
             button.textSize = 11f
             button.setTextColor(accent)
@@ -144,14 +145,15 @@ class MainActivity : AppCompatActivity() {
         )
 
         if (requestCode == permissionCode) {
-            if (grantResults.isNotEmpty() &&
+            if (
+                grantResults.isNotEmpty() &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED
             ) {
                 showGallery()
             } else {
                 Toast.makeText(
                     this,
-                    "Gallery permission is needed to show your media.",
+                    "Gallery permission is needed.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -165,7 +167,12 @@ class MainActivity : AppCompatActivity() {
         addSpace(20)
         addText("Your Gallery", 28f, white, true)
         addSpace(8)
-        addText("Photos and videos on your phone", 14f, muted, false)
+        addText(
+            "Photos and videos on your phone",
+            14f,
+            muted,
+            false
+        )
         addSpace(20)
 
         val mediaItems = loadMedia()
@@ -193,32 +200,33 @@ class MainActivity : AppCompatActivity() {
             imageView.setBackgroundColor(cardBg)
 
             try {
-                if (item.isVideo) {
+                val bitmap = if (item.isVideo) {
                     @Suppress("DEPRECATION")
-                    imageView.setImageBitmap(
-                        MediaStore.Video.Thumbnails.getThumbnail(
-                            contentResolver,
-                            item.id,
-                            MediaStore.Video.Thumbnails.MINI_KIND,
-                            null
-                        )
+                    MediaStore.Video.Thumbnails.getThumbnail(
+                        contentResolver,
+                        item.id,
+                        MediaStore.Video.Thumbnails.MINI_KIND,
+                        null
                     )
                 } else {
                     @Suppress("DEPRECATION")
-                    imageView.setImageBitmap(
-                        MediaStore.Images.Thumbnails.getThumbnail(
-                            contentResolver,
-                            item.id,
-                            MediaStore.Images.Thumbnails.MINI_KIND,
-                            null
-                        )
+                    MediaStore.Images.Thumbnails.getThumbnail(
+                        contentResolver,
+                        item.id,
+                        MediaStore.Images.Thumbnails.MINI_KIND,
+                        null
                     )
+                }
+
+                if (bitmap != null) {
+                    imageView.setImageBitmap(bitmap)
                 }
             } catch (e: Exception) {
                 imageView.setBackgroundColor(cardBg)
             }
 
             val params = GridLayout.LayoutParams()
+
             params.width = itemSize
             params.height = itemSize
             params.setMargins(2, 2, 2, 2)
@@ -228,12 +236,18 @@ class MainActivity : AppCompatActivity() {
             imageView.setOnClickListener {
                 try {
                     val intent = Intent(Intent.ACTION_VIEW)
+
                     intent.setDataAndType(
                         item.uri,
                         if (item.isVideo) "video/*" else "image/*"
                     )
-                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+                    intent.addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+
                     startActivity(intent)
+
                 } catch (e: Exception) {
                     Toast.makeText(
                         this,
@@ -248,82 +262,117 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadMedia(): ArrayList<MediaItem> {
+
         val mediaList = ArrayList<MediaItem>()
 
-        val imageUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        try {
+            val imageUri =
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 
-        val imageProjection = arrayOf(
-            MediaStore.Images.Media._ID,
-            MediaStore.Images.Media.DATE_ADDED
-        )
-
-        val imageCursor = contentResolver.query(
-            imageUri,
-            imageProjection,
-            null,
-            null,
-            "${MediaStore.Images.Media.DATE_ADDED} DESC"
-        )
-
-        imageCursor?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(
-                MediaStore.Images.Media._ID
-            )
-            val dateColumn = cursor.getColumnIndexOrThrow(
+            val imageProjection = arrayOf(
+                MediaStore.Images.Media._ID,
                 MediaStore.Images.Media.DATE_ADDED
             )
 
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idColumn)
-                val date = cursor.getLong(dateColumn)
+            val imageCursor = contentResolver.query(
+                imageUri,
+                imageProjection,
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            )
 
-                val uri = Uri.withAppendedPath(
-                    imageUri,
-                    id.toString()
+            imageCursor?.use { cursor ->
+
+                val idColumn = cursor.getColumnIndexOrThrow(
+                    MediaStore.Images.Media._ID
                 )
 
-                mediaList.add(
-                    MediaItem(id, uri, false, date)
+                val dateColumn = cursor.getColumnIndexOrThrow(
+                    MediaStore.Images.Media.DATE_ADDED
                 )
+
+                var count = 0
+
+                while (cursor.moveToNext() && count < 100) {
+
+                    val id = cursor.getLong(idColumn)
+                    val date = cursor.getLong(dateColumn)
+
+                    val uri = Uri.withAppendedPath(
+                        imageUri,
+                        id.toString()
+                    )
+
+                    mediaList.add(
+                        MediaItem(id, uri, false, date)
+                    )
+
+                    count++
+                }
             }
+
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Unable to load photos.",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
-        val videoUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        try {
+            val videoUri =
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
 
-        val videoProjection = arrayOf(
-            MediaStore.Video.Media._ID,
-            MediaStore.Video.Media.DATE_ADDED
-        )
-
-        val videoCursor = contentResolver.query(
-            videoUri,
-            videoProjection,
-            null,
-            null,
-            "${MediaStore.Video.Media.DATE_ADDED} DESC"
-        )
-
-        videoCursor?.use { cursor ->
-            val idColumn = cursor.getColumnIndexOrThrow(
-                MediaStore.Video.Media._ID
-            )
-            val dateColumn = cursor.getColumnIndexOrThrow(
+            val videoProjection = arrayOf(
+                MediaStore.Video.Media._ID,
                 MediaStore.Video.Media.DATE_ADDED
             )
 
-            while (cursor.moveToNext()) {
-                val id = cursor.getLong(idColumn)
-                val date = cursor.getLong(dateColumn)
+            val videoCursor = contentResolver.query(
+                videoUri,
+                videoProjection,
+                null,
+                null,
+                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            )
 
-                val uri = Uri.withAppendedPath(
-                    videoUri,
-                    id.toString()
+            videoCursor?.use { cursor ->
+
+                val idColumn = cursor.getColumnIndexOrThrow(
+                    MediaStore.Video.Media._ID
                 )
 
-                mediaList.add(
-                    MediaItem(id, uri, true, date)
+                val dateColumn = cursor.getColumnIndexOrThrow(
+                    MediaStore.Video.Media.DATE_ADDED
                 )
+
+                var count = 0
+
+                while (cursor.moveToNext() && count < 100) {
+
+                    val id = cursor.getLong(idColumn)
+                    val date = cursor.getLong(dateColumn)
+
+                    val uri = Uri.withAppendedPath(
+                        videoUri,
+                        id.toString()
+                    )
+
+                    mediaList.add(
+                        MediaItem(id, uri, true, date)
+                    )
+
+                    count++
+                }
             }
+
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Unable to load videos.",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         mediaList.sortByDescending { it.dateAdded }
@@ -336,29 +385,41 @@ class MainActivity : AppCompatActivity() {
 
         addText("BANBHAN", 14f, accent, true)
         addText("Your media universe.", 28f, white, true)
+
         addSpace(28)
 
         addText("EXPLORE", 12f, muted, true)
         addSpace(12)
 
         addCard(
-    "▣  Your Gallery",
-    "Memories, organized beautifully"
-) {
-    openGallery()
+            "▣  Your Gallery",
+            "Memories, organized beautifully"
+        ) {
+            openGallery()
         }
 
         addCard(
             "▶  Banbhan Studio",
             "Create something amazing"
-        )
+        ) {
+            showPage(
+                "Banbhan Studio",
+                "Your video editing workspace."
+            )
+        }
 
         addCard(
             "🔒  Safe Folder",
             "Your private space"
-        )
+        ) {
+            showPage(
+                "Safe Folder",
+                "Your private media space."
+            )
+        }
 
         addSpace(28)
+
         addText("RECENTLY PLAYED", 12f, muted, true)
         addSpace(12)
 
@@ -368,13 +429,18 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    private fun showPage(title: String, message: String) {
+    private fun showPage(
+        title: String,
+        message: String
+    ) {
         content.removeAllViews()
 
         addText("BANBHAN", 14f, accent, true)
         addSpace(30)
+
         addText(title, 28f, white, true)
         addSpace(16)
+
         addText(message, 16f, muted, false)
         addSpace(30)
 
@@ -391,6 +457,7 @@ class MainActivity : AppCompatActivity() {
         bold: Boolean
     ) {
         val view = TextView(this)
+
         view.text = text
         view.textSize = size
         view.setTextColor(color)
@@ -412,45 +479,51 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun addCard(
-    title: String,
-    subtitle: String,
-    onClick: (() -> Unit)? = null
-) {
-    val card = LinearLayout(this)
-    card.orientation = LinearLayout.VERTICAL
-    card.setPadding(18, 18, 18, 18)
+        title: String,
+        subtitle: String,
+        onClick: (() -> Unit)? = null
+    ) {
+        val card = LinearLayout(this)
 
-    val shape = GradientDrawable()
-    shape.setColor(cardBg)
-    shape.cornerRadius = 32f
-    card.background = shape
+        card.orientation = LinearLayout.VERTICAL
+        card.setPadding(18, 18, 18, 18)
 
-    val titleView = TextView(this)
-    titleView.text = title
-    titleView.textSize = 18f
-    titleView.setTextColor(white)
-    titleView.typeface = Typeface.DEFAULT_BOLD
+        val shape = GradientDrawable()
 
-    val subtitleView = TextView(this)
-    subtitleView.text = subtitle
-    subtitleView.textSize = 13f
-    subtitleView.setTextColor(muted)
+        shape.setColor(cardBg)
+        shape.cornerRadius = 32f
 
-    card.addView(titleView)
-    card.addView(subtitleView)
+        card.background = shape
 
-    val params = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT,
-        LinearLayout.LayoutParams.WRAP_CONTENT
-    )
+        val titleView = TextView(this)
 
-    params.bottomMargin = 14
+        titleView.text = title
+        titleView.textSize = 18f
+        titleView.setTextColor(white)
+        titleView.typeface = Typeface.DEFAULT_BOLD
 
-    content.addView(card, params)
+        val subtitleView = TextView(this)
 
-    if (onClick != null) {
-        card.setOnClickListener {
-            onClick()
+        subtitleView.text = subtitle
+        subtitleView.textSize = 13f
+        subtitleView.setTextColor(muted)
+
+        card.addView(titleView)
+        card.addView(subtitleView)
+
+        val params = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+
+        params.bottomMargin = 14
+
+        content.addView(card, params)
+
+        if (onClick != null) {
+            card.setOnClickListener {
+                onClick()
+            }
         }
     }
-    }
+}
