@@ -5,7 +5,13 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,16 +22,21 @@ import android.util.Size
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.Executors
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 class MainActivity : AppCompatActivity() {
 
@@ -43,18 +54,63 @@ class MainActivity : AppCompatActivity() {
 
     private var currentPage = "Home"
     private var currentIndex = 0
-    private var videoView: VideoView? = null
+    private var viewerOpen = false
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var videoSurface: Surface? = null
+    private var prepared = false
+    private var videoDuration = 0
+
     private var controls: View? = null
     private var playButton: TextView? = null
+    private var timeline: TimelineView? = null
+    private var elapsedLabel: TextView? = null
+    private var remainingLabel: TextView? = null
+    private var viewerMessage: TextView? = null
+
+    private var gestureStartX = 0f
+    private var gestureStartY = 0f
+    private var lastGestureY = 0f
+    private var verticalGesture = false
+    private var brightnessGesture = false
+    private var initialBrightness = 0.5f
+    private var initialVolume = 0
+    private var maximumVolume = 1
+
+    private val audioManager by lazy {
+        getSystemService(AUDIO_SERVICE) as AudioManager
+    }
 
     private val bg = Color.rgb(10, 13, 23)
     private val panel = Color.rgb(24, 29, 44)
-    private val accent = Color.rgb(105, 137, 255)
+    private val accent = Color.rgb(65, 190, 255)
     private val white = Color.WHITE
     private val muted = Color.rgb(160, 171, 193)
 
     private val hideRunnable = Runnable {
         controls?.visibility = View.GONE
+    }
+
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            val player = mediaPlayer
+
+            if (viewerOpen && prepared && player != null) {
+                try {
+                    val position = player.currentPosition
+                    timeline?.setProgress(position.toLong())
+
+                    elapsedLabel?.text = formatTime(position)
+                    remainingLabel?.text =
+                        "-" + formatTime(max(0, videoDuration - position))
+
+                    updatePlayButton()
+                } catch (_: Exception) {
+                }
+
+                handler.postDelayed(this, 200)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -255,6 +311,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPage(page: String) {
         currentPage = page
+        viewerOpen = false
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
 
         val root = LinearLayout(this).apply {
@@ -265,7 +322,7 @@ class MainActivity : AppCompatActivity() {
         val content = FrameLayout(this)
         root.addView(
             content,
-            LinearLayout.LayoutParams( -1, 0, 1f )
+            LinearLayout.LayoutParams(-1, 0, 1f)
         )
 
         when (page) {
@@ -557,9 +614,10 @@ class MainActivity : AppCompatActivity() {
         if (currentIndex !in mediaItems.indices) return
 
         handler.removeCallbacks(hideRunnable)
-        videoView?.stopPlayback()
-        videoView = null
+        handler.removeCallbacks(progressRunnable)
+        releaseVideoPlayer()
 
+        viewerOpen = true
         val item = mediaItems[currentIndex]
 
         window.decorView.systemUiVisibility =
@@ -575,24 +633,42 @@ class MainActivity : AppCompatActivity() {
         val media: View
 
         if (item.isVideo) {
-            val player = VideoView(this).apply {
+            val texture = TextureView(this).apply {
                 setBackgroundColor(Color.BLACK)
-                setVideoURI(item.uri)
 
-                setOnPreparedListener {
-                    start()
-                    updatePlayButton()
-                    scheduleHide()
-                }
+                surfaceTextureListener =
+                    object : TextureView.SurfaceTextureListener {
 
-                setOnCompletionListener {
-                    updatePlayButton()
-                    showControls()
-                }
+                        override fun onSurfaceTextureAvailable(
+                            surface: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                            startVideo(item.uri, surface)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            surface: SurfaceTexture,
+                            width: Int,
+                            height: Int
+                        ) {
+                        }
+
+                        override fun onSurfaceTextureDestroyed(
+                            surface: SurfaceTexture
+                        ): Boolean {
+                            releaseVideoPlayer()
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(
+                            surface: SurfaceTexture
+                        ) {
+                        }
+                    }
             }
 
-            videoView = player
-            media = player
+            media = texture
         } else {
             val image = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
@@ -610,22 +686,21 @@ class MainActivity : AppCompatActivity() {
                             null
                         )
                     } else {
-                        if (item.isVideo) null else {
-                            @Suppress("DEPRECATION")
-                            MediaStore.Images.Thumbnails.getThumbnail(
-                                contentResolver,
-                                item.id,
-                                MediaStore.Images.Thumbnails.MINI_KIND,
-                                null
-                            )
-                        }
+                        @Suppress("DEPRECATION")
+                        MediaStore.Images.Thumbnails.getThumbnail(
+                            contentResolver,
+                            item.id,
+                            MediaStore.Images.Thumbnails.MINI_KIND,
+                            null
+                        )
                     }
                 } catch (_: Exception) {
                     null
                 }
 
                 runOnUiThread {
-                    if (currentIndex in mediaItems.indices &&
+                    if (viewerOpen &&
+                        currentIndex in mediaItems.indices &&
                         mediaItems[currentIndex].uri == item.uri &&
                         bitmap != null
                     ) {
@@ -640,11 +715,31 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(-1, -1)
         )
 
+        viewerMessage = label("", 14, white, true).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            setBackgroundColor(0x99000000.toInt())
+            visibility = View.GONE
+        }
+
+        root.addView(
+            viewerMessage,
+            FrameLayout.LayoutParams(
+                -1,
+                -2,
+                Gravity.CENTER
+            )
+        )
+
+        val overlay = FrameLayout(this).apply {
+            isClickable = false
+        }
+
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            setBackgroundColor(0x88000000.toInt())
+            setBackgroundColor(0x99000000.toInt())
         }
 
         val close = label("‹", 34, white, true).apply {
@@ -660,15 +755,14 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        val counter = label(
+        topBar.addView(label(
             "${currentIndex + 1}/${mediaItems.size}",
             12,
             muted,
             false
-        )
-        topBar.addView(counter)
+        ))
 
-        root.addView(
+        overlay.addView(
             topBar,
             FrameLayout.LayoutParams(
                 -1,
@@ -677,26 +771,83 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        controls = topBar
-
         if (item.isVideo) {
             val bottomBar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(15), dp(14), dp(15), dp(14))
-                setBackgroundColor(0x88000000.toInt())
+                setPadding(dp(18), dp(14), dp(18), dp(16))
+                setBackgroundColor(0xCC080D18.toInt())
             }
 
-            val play = label("Ⅱ", 25, white, true).apply {
+            val timeRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            elapsedLabel = label("00:00", 12, white, true)
+            remainingLabel = label("-00:00", 12, muted, true)
+
+            timeRow.addView(
+                elapsedLabel,
+                LinearLayout.LayoutParams(0, -2, 1f)
+            )
+            timeRow.addView(remainingLabel)
+
+            bottomBar.addView(
+                timeRow,
+                LinearLayout.LayoutParams(-1, -2)
+            )
+
+            val seekLine = TimelineView(this).apply {
+                setDuration(1L)
+                setProgress(0L)
+                onSeek = { position ->
+                    seekToPosition(position)
+                }
+            }
+
+            timeline = seekLine
+
+            bottomBar.addView(
+                seekLine,
+                LinearLayout.LayoutParams(-1, dp(34))
+            )
+
+            val buttonRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(dp(28), dp(5), dp(28), dp(5))
+            }
+
+            val previous = label("⏮", 25, white, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(28), dp(8), dp(28), dp(8))
+                setOnClickListener { moveMedia(-1) }
+            }
+
+            val play = label("Ⅱ", 28, white, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(25), dp(8), dp(25), dp(8))
                 setOnClickListener { togglePlayback() }
             }
 
-            playButton = play
-            bottomBar.addView(play)
+            val next = label("⏭", 25, white, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(28), dp(8), dp(28), dp(8))
+                setOnClickListener { moveMedia(1) }
+            }
 
-            root.addView(
+            playButton = play
+
+            buttonRow.addView(previous)
+            buttonRow.addView(play)
+            buttonRow.addView(next)
+
+            bottomBar.addView(
+                buttonRow,
+                LinearLayout.LayoutParams(-1, -2)
+            )
+
+            overlay.addView(
                 bottomBar,
                 FrameLayout.LayoutParams(
                     -1,
@@ -706,7 +857,17 @@ class MainActivity : AppCompatActivity() {
             )
         } else {
             playButton = null
+            timeline = null
+            elapsedLabel = null
+            remainingLabel = null
         }
+
+        root.addView(
+            overlay,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
+        controls = overlay
 
         val detector = GestureDetector(
             this,
@@ -737,9 +898,8 @@ class MainActivity : AppCompatActivity() {
                     velocityY: Float
                 ): Boolean {
                     if (e1 != null &&
-                        kotlin.math.abs(velocityX) > 450 &&
-                        kotlin.math.abs(velocityX) >
-                        kotlin.math.abs(velocityY)
+                        abs(velocityX) > 450 &&
+                        abs(velocityX) > abs(velocityY)
                     ) {
                         if (velocityX < 0) {
                             moveMedia(1)
@@ -753,17 +913,163 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        media.setOnTouchListener { _, event ->
-            detector.onTouchEvent(event)
-            true
+        media.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    gestureStartX = event.x
+                    gestureStartY = event.y
+                    lastGestureY = event.y
+                    verticalGesture = false
+
+                    brightnessGesture =
+                        item.isVideo && event.x < view.width / 2f
+
+                    initialBrightness =
+                        window.attributes.screenBrightness.let {
+                            if (it < 0f) 0.5f else it
+                        }
+
+                    initialVolume =
+                        audioManager.getStreamVolume(
+                            AudioManager.STREAM_MUSIC
+                        )
+
+                    maximumVolume =
+                        max(1, audioManager.getStreamMaxVolume(
+                            AudioManager.STREAM_MUSIC
+                        ))
+
+                    detector.onTouchEvent(event)
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(event.x - gestureStartX)
+                    val dy = abs(event.y - gestureStartY)
+
+                    if (item.isVideo &&
+                        !verticalGesture &&
+                        dy > dp(18) &&
+                        dy > dx
+                    ) {
+                        verticalGesture = true
+                        detector.cancelGesture()
+                    }
+
+                    if (verticalGesture) {
+                        val delta = lastGestureY - event.y
+                        adjustBrightnessOrVolume(delta, view.height)
+                        lastGestureY = event.y
+                    } else {
+                        detector.onTouchEvent(event)
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    if (!verticalGesture) {
+                        detector.onTouchEvent(event)
+                    }
+                    true
+                }
+
+                else -> {
+                    detector.onTouchEvent(event)
+                    true
+                }
+            }
         }
 
         setContentView(root)
         showControls()
     }
 
+    private fun startVideo(uri: Uri, surfaceTexture: SurfaceTexture) {
+        releaseVideoPlayer()
+
+        try {
+            val player = MediaPlayer()
+            mediaPlayer = player
+            prepared = false
+
+            val surface = Surface(surfaceTexture)
+            videoSurface = surface
+
+            player.setSurface(surface)
+            player.setAudioStreamType(AudioManager.STREAM_MUSIC)
+            player.setDataSource(this, uri)
+
+            player.setOnPreparedListener { mp ->
+                if (!viewerOpen || mediaPlayer !== mp) return@setOnPreparedListener
+
+                prepared = true
+                videoDuration = mp.duration.coerceAtLeast(0)
+
+                timeline?.setDuration(videoDuration.toLong())
+                timeline?.setProgress(0L)
+
+                elapsedLabel?.text = "00:00"
+                remainingLabel?.text = "-" + formatTime(videoDuration)
+
+                viewerMessage?.visibility = View.GONE
+
+                mp.start()
+                updatePlayButton()
+                handler.removeCallbacks(progressRunnable)
+                handler.post(progressRunnable)
+                scheduleHide()
+            }
+
+            player.setOnCompletionListener {
+                updatePlayButton()
+                showControls()
+            }
+
+            player.setOnErrorListener { _, _, _ ->
+                prepared = false
+                viewerMessage?.text =
+                    "This video format could not be played."
+                viewerMessage?.visibility = View.VISIBLE
+                updatePlayButton()
+                true
+            }
+
+            player.prepareAsync()
+
+        } catch (_: Exception) {
+            releaseVideoPlayer()
+            viewerMessage?.text = "Unable to open this video."
+            viewerMessage?.visibility = View.VISIBLE
+        }
+    }
+
+    private fun releaseVideoPlayer() {
+        handler.removeCallbacks(progressRunnable)
+
+        prepared = false
+
+        try {
+            mediaPlayer?.setOnPreparedListener(null)
+            mediaPlayer?.setOnCompletionListener(null)
+            mediaPlayer?.setOnErrorListener(null)
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+
+        mediaPlayer = null
+
+        try {
+            videoSurface?.release()
+        } catch (_: Exception) {
+        }
+
+        videoSurface = null
+    }
+
     private fun moveMedia(direction: Int) {
         val next = currentIndex + direction
+
         if (next in mediaItems.indices) {
             currentIndex = next
             showViewer()
@@ -784,9 +1090,7 @@ class MainActivity : AppCompatActivity() {
     private fun showControls() {
         controls?.visibility = View.VISIBLE
 
-        val item = mediaItems.getOrNull(currentIndex)
-        if (item?.isVideo == true) {
-            handler.removeCallbacks(hideRunnable)
+        if (mediaItems.getOrNull(currentIndex)?.isVideo == true) {
             scheduleHide()
         }
     }
@@ -794,52 +1098,130 @@ class MainActivity : AppCompatActivity() {
     private fun scheduleHide() {
         handler.removeCallbacks(hideRunnable)
 
-        if (videoView?.isPlaying == true) {
+        if (prepared && mediaPlayer?.isPlaying == true) {
             handler.postDelayed(hideRunnable, 3500)
         }
     }
 
     private fun togglePlayback() {
-        val player = videoView ?: return
+        val player = mediaPlayer ?: return
+        if (!prepared) return
 
-        if (player.isPlaying) {
-            player.pause()
-        } else {
-            player.start()
+        try {
+            if (player.isPlaying) {
+                player.pause()
+            } else {
+                player.start()
+                handler.removeCallbacks(progressRunnable)
+                handler.post(progressRunnable)
+            }
+        } catch (_: Exception) {
         }
 
         updatePlayButton()
+        showControls()
         scheduleHide()
     }
 
     private fun updatePlayButton() {
-        val player = videoView ?: return
-        playButton?.text = if (player.isPlaying) "Ⅱ" else "▶"
+        val player = mediaPlayer ?: return
+
+        val playing = try {
+            player.isPlaying
+        } catch (_: Exception) {
+            false
+        }
+
+        playButton?.text = if (playing) "Ⅱ" else "▶"
     }
 
     private fun seekVideo(amount: Int) {
-        val player = videoView ?: return
+        val player = mediaPlayer ?: return
+        if (!prepared) return
 
-        val duration = player.duration
-        val position = (player.currentPosition + amount).coerceAtLeast(0)
+        try {
+            val position = (player.currentPosition + amount)
+                .coerceIn(0, videoDuration)
 
-        if (duration > 0) {
-            player.seekTo(position.coerceAtMost(duration))
-        } else {
             player.seekTo(position)
+            timeline?.setProgress(position.toLong())
+            elapsedLabel?.text = formatTime(position)
+            remainingLabel?.text =
+                "-" + formatTime(max(0, videoDuration - position))
+        } catch (_: Exception) {
         }
 
         showControls()
     }
 
+    private fun seekToPosition(position: Long) {
+        val player = mediaPlayer ?: return
+        if (!prepared) return
+
+        try {
+            val safePosition = position.coerceIn(0L, videoDuration.toLong())
+            player.seekTo(safePosition.toInt())
+            showControls()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun adjustBrightnessOrVolume(delta: Float, screenHeight: Int) {
+        val fraction = -delta / max(1, screenHeight).toFloat()
+
+        if (brightnessGesture) {
+            val newBrightness =
+                (initialBrightness + fraction * 1.8f).coerceIn(0.02f, 1f)
+
+            val params = window.attributes
+            params.screenBrightness = newBrightness
+            window.attributes = params
+        } else {
+            val change = (fraction * maximumVolume * 2.5f).toInt()
+            val newVolume = (initialVolume + change)
+                .coerceIn(0, maximumVolume)
+
+            audioManager.setStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                newVolume,
+                0
+            )
+        }
+    }
+
+    private fun formatTime(milliseconds: Int): String {
+        val totalSeconds = max(0, milliseconds / 1000)
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+
+        return if (hours > 0) {
+            String.format("%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format("%02d:%02d", minutes, seconds)
+        }
+    }
+
     private fun exitViewer() {
         handler.removeCallbacks(hideRunnable)
-        videoView?.stopPlayback()
-        videoView = null
+        handler.removeCallbacks(progressRunnable)
+
+        viewerOpen = false
+        releaseVideoPlayer()
+
         controls = null
         playButton = null
+        timeline = null
+        elapsedLabel = null
+        remainingLabel = null
+        viewerMessage = null
 
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+
+        val params = window.attributes
+        params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = params
+
         showPage(currentPage)
     }
 
@@ -930,9 +1312,33 @@ class MainActivity : AppCompatActivity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
+    override fun onPause() {
+        super.onPause()
+
+        try {
+            if (mediaPlayer?.isPlaying == true) {
+                mediaPlayer?.pause()
+                updatePlayButton()
+            }
+        } catch (_: Exception) {
+        }
+
+        handler.removeCallbacks(hideRunnable)
+        handler.removeCallbacks(progressRunnable)
+    }
+
+    override fun onResume() {
+        super.onResume()
+
+        if (viewerOpen && prepared && mediaPlayer?.isPlaying == true) {
+            handler.post(progressRunnable)
+            scheduleHide()
+        }
+    }
+
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (videoView != null || controls != null) {
+        if (viewerOpen) {
             exitViewer()
         } else if (currentPage != "Home") {
             showPage("Home")
@@ -941,17 +1347,148 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onPause() {
-        super.onPause()
-        videoView?.pause()
-        handler.removeCallbacks(hideRunnable)
-    }
-
     override fun onDestroy() {
         handler.removeCallbacks(hideRunnable)
-        videoView?.stopPlayback()
-        videoView = null
+        handler.removeCallbacks(progressRunnable)
+        viewerOpen = false
+        releaseVideoPlayer()
         executor.shutdownNow()
         super.onDestroy()
+    }
+
+    inner class TimelineView(context: android.content.Context) : View(context) {
+
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(65, 75, 100)
+            style = Paint.Style.FILL
+        }
+
+        private val progressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent
+            style = Paint.Style.FILL
+        }
+
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x553BBEFF
+            style = Paint.Style.FILL
+        }
+
+        private val knobPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+
+        private var durationMs = 1L
+        private var progressMs = 0L
+        private var dragging = false
+
+        var onSeek: ((Long) -> Unit)? = null
+
+        fun setDuration(value: Long) {
+            durationMs = max(1L, value)
+            invalidate()
+        }
+
+        fun setProgress(value: Long) {
+            if (!dragging) {
+                progressMs = value.coerceIn(0L, durationMs)
+                invalidate()
+            }
+        }
+
+        private fun positionFromX(x: Float): Long {
+            val left = dp(12).toFloat()
+            val right = width - dp(12).toFloat()
+            val usable = max(1f, right - left)
+            val fraction = ((x - left) / usable).coerceIn(0f, 1f)
+            return (durationMs * fraction).toLong()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+
+            val left = dp(12).toFloat()
+            val right = width - dp(12).toFloat()
+            val centerY = height / 2f
+            val trackHeight = dp(4).toFloat()
+            val usable = max(1f, right - left)
+
+            val fraction =
+                (progressMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+
+            val progressX = left + usable * fraction
+
+            canvas.drawRoundRect(
+                RectF(left, centerY - trackHeight / 2,
+                    right, centerY + trackHeight / 2),
+                trackHeight,
+                trackHeight,
+                trackPaint
+            )
+
+            canvas.drawRoundRect(
+                RectF(left, centerY - trackHeight / 2,
+                    progressX, centerY + trackHeight / 2),
+                trackHeight,
+                trackHeight,
+                progressPaint
+            )
+
+            canvas.drawCircle(
+                progressX,
+                centerY,
+                dp(10).toFloat(),
+                glowPaint
+            )
+
+            canvas.drawCircle(
+                progressX,
+                centerY,
+                dp(5).toFloat(),
+                knobPaint
+            )
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragging = true
+                    progressMs = positionFromX(event.x)
+                    invalidate()
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (dragging) {
+                        progressMs = positionFromX(event.x)
+                        invalidate()
+                    }
+                    return true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        progressMs = positionFromX(event.x)
+                        dragging = false
+                        invalidate()
+                        onSeek?.invoke(progressMs)
+                    }
+                    performClick()
+                    return true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    return true
+                }
+            }
+            return true
+        }
+
+        override fun performClick(): Boolean {
+            super.performClick()
+            return true
+        }
     }
 }
