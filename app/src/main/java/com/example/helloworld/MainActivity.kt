@@ -2,22 +2,21 @@
 package com.example.helloworld
 
 import android.Manifest
-import android.app.AlertDialog
 import android.content.ContentUris
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Size
 import android.view.Gravity
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.ImageView
@@ -26,35 +25,37 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.VideoView
 import androidx.appcompat.app.AppCompatActivity
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
-    private data class MediaItem(
+    data class MediaItem(
         val uri: Uri,
         val name: String,
         val isVideo: Boolean,
-        val date: Long
+        val date: Long,
+        val id: Long
     )
 
     private val mediaItems = mutableListOf<MediaItem>()
+    private val executor = Executors.newFixedThreadPool(3)
+    private val handler = Handler(Looper.getMainLooper())
+
     private var currentPage = "Home"
     private var currentIndex = 0
     private var videoView: VideoView? = null
-    private var viewerControls: LinearLayout? = null
-    private var viewerTitle: TextView? = null
+    private var controls: View? = null
     private var playButton: TextView? = null
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val bg = Color.rgb(10, 13, 23)
+    private val panel = Color.rgb(24, 29, 44)
+    private val accent = Color.rgb(105, 137, 255)
+    private val white = Color.WHITE
+    private val muted = Color.rgb(160, 171, 193)
 
-    private val hideControls = Runnable {
-        viewerControls?.visibility = View.GONE
+    private val hideRunnable = Runnable {
+        controls?.visibility = View.GONE
     }
-
-    private val backgroundColor = Color.rgb(12, 15, 25)
-    private val cardColor = Color.rgb(25, 30, 45)
-    private val accentColor = Color.rgb(95, 130, 255)
-    private val whiteColor = Color.WHITE
-    private val grayColor = Color.rgb(170, 180, 200)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,17 +63,36 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
 
-        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(
-                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
-                100
+        if (hasMediaPermission()) {
+            startApp()
+        } else {
+            requestMediaPermission()
+        }
+    }
+
+    private fun hasMediaPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= 33) {
+            checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) ==
+                PackageManager.PERMISSION_GRANTED ||
+            checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun requestMediaPermission() {
+        val permissions = if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO
             )
         } else {
-            loadMedia()
-            showPage("Home")
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
+
+        requestPermissions(permissions, 100)
     }
 
     override fun onRequestPermissionsResult(
@@ -80,58 +100,54 @@ class MainActivity : AppCompatActivity() {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        )
 
         if (requestCode == 100) {
-            if (grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-            ) {
-                loadMedia()
-                showPage("Home")
+            if (hasMediaPermission()) {
+                startApp()
             } else {
-                showPermissionMessage()
+                showPermissionScreen()
             }
         }
     }
 
-    private fun showPermissionMessage() {
-        val root = LinearLayout(this).apply {
+    private fun startApp() {
+        loadMedia()
+        showPage("Home")
+    }
+
+    private fun showPermissionScreen() {
+        val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            setBackgroundColor(backgroundColor)
+            setPadding(dp(25), dp(25), dp(25), dp(25))
+            setBackgroundColor(bg)
         }
 
-        root.addView(makeText(
-            "Banbhan Gallery",
-            27,
-            whiteColor,
-            true
-        ))
-
-        root.addView(makeText(
-            "Storage permission is needed to display your photos and videos.",
+        layout.addView(label("BANBHAN GALLERY", 25, white, true))
+        layout.addView(space(15))
+        layout.addView(label(
+            "Allow photo and video access to use your gallery.",
             15,
-            grayColor,
+            muted,
             false
         ))
-
-        root.addView(makeButton("Try Again") {
-            requestPermissions(
-                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
-                100
-            )
+        layout.addView(space(20))
+        layout.addView(button("Grant Permission") {
+            requestMediaPermission()
         })
 
-        setContentView(root)
+        setContentView(layout)
     }
 
     private fun loadMedia() {
         mediaItems.clear()
-
         loadImages()
         loadVideos()
-
         mediaItems.sortByDescending { it.date }
     }
 
@@ -163,19 +179,23 @@ class MainActivity : AppCompatActivity() {
                     MediaStore.Images.Media.DATE_ADDED
                 )
 
-                while (cursor.moveToNext()) {
+                var count = 0
+
+                while (cursor.moveToNext() && count < 600) {
                     val id = cursor.getLong(idColumn)
                     val name = cursor.getString(nameColumn) ?: "Photo"
                     val date = cursor.getLong(dateColumn)
 
-                    val uri = ContentUris.withAppendedId(
-                        collection,
-                        id
-                    )
-
                     mediaItems.add(
-                        MediaItem(uri, name, false, date)
+                        MediaItem(
+                            ContentUris.withAppendedId(collection, id),
+                            name,
+                            false,
+                            date,
+                            id
+                        )
                     )
+                    count++
                 }
             }
         } catch (_: Exception) {
@@ -210,19 +230,23 @@ class MainActivity : AppCompatActivity() {
                     MediaStore.Video.Media.DATE_ADDED
                 )
 
-                while (cursor.moveToNext()) {
+                var count = 0
+
+                while (cursor.moveToNext() && count < 600) {
                     val id = cursor.getLong(idColumn)
                     val name = cursor.getString(nameColumn) ?: "Video"
                     val date = cursor.getLong(dateColumn)
 
-                    val uri = ContentUris.withAppendedId(
-                        collection,
-                        id
-                    )
-
                     mediaItems.add(
-                        MediaItem(uri, name, true, date)
+                        MediaItem(
+                            ContentUris.withAppendedId(collection, id),
+                            name,
+                            true,
+                            date,
+                            id
+                        )
                     )
+                    count++
                 }
             }
         } catch (_: Exception) {
@@ -231,46 +255,32 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPage(page: String) {
         currentPage = page
-
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_VISIBLE
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(backgroundColor)
+            setBackgroundColor(bg)
         }
 
         val content = FrameLayout(this)
-        content.layoutParams = LinearLayout.LayoutParams(
-            -1, 0, 1f
+        root.addView(
+            content,
+            LinearLayout.LayoutParams( -1, 0, 1f )
         )
 
         when (page) {
             "Home" -> content.addView(buildHome())
-            "Gallery" -> content.addView(buildGallery())
+            "Gallery" -> content.addView(buildGallery(false))
+            "Player" -> content.addView(buildGallery(true))
             "Studio" -> content.addView(
-                buildPlaceholder(
-                    "Creative Studio",
-                    "Your creative space"
-                )
-            )
-            "Player" -> content.addView(
-                buildPlaceholder(
-                    "Media Player",
-                    "Choose a video from your gallery"
-                )
+                placeholder("Creative Studio", "Your creative space")
             )
             "Safe" -> content.addView(
-                buildPlaceholder(
-                    "Safe Folder",
-                    "Your private space"
-                )
+                placeholder("Safe Folder", "Your private space")
             )
         }
 
-        root.addView(content)
         root.addView(buildNavigation())
-
         setContentView(root)
     }
 
@@ -279,66 +289,49 @@ class MainActivity : AppCompatActivity() {
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(25), dp(20), dp(20))
+            setPadding(dp(21), dp(28), dp(21), dp(25))
         }
 
-        layout.addView(makeText(
-            "BANBHAN",
-            13,
-            accentColor,
-            true
-        ))
-
-        layout.addView(makeText(
-            "Gallery",
-            32,
-            whiteColor,
-            true
-        ))
-
-        layout.addView(makeText(
-            "Your memories, beautifully organized.",
+        layout.addView(label("BANBHAN", 13, accent, true))
+        layout.addView(label("Gallery", 34, white, true))
+        layout.addView(label(
+            "Your memories. Your world.",
             14,
-            grayColor,
+            muted,
             false
         ))
 
-        layout.addView(makeSpace(25))
+        layout.addView(space(28))
 
         layout.addView(makeCard(
             "Photos & Videos",
-            "${mediaItems.size} items in your gallery",
+            "${mediaItems.size} items",
             "▦"
         ) {
             showPage("Gallery")
         })
 
-        layout.addView(makeSpace(14))
+        layout.addView(space(13))
+
+        layout.addView(makeCard(
+            "Video Player",
+            "Watch your videos",
+            "▶"
+        ) {
+            showPage("Player")
+        })
+
+        layout.addView(space(13))
 
         layout.addView(makeCard(
             "Creative Studio",
-            "Explore your creative space",
+            "Your creative space",
             "✦"
         ) {
             showPage("Studio")
         })
 
-        layout.addView(makeSpace(14))
-
-        layout.addView(makeCard(
-            "Media Player",
-            "Watch your videos",
-            "▶"
-        ) {
-            val index = mediaItems.indexOfFirst { it.isVideo }
-            if (index >= 0) {
-                openViewer(index)
-            } else {
-                showPage("Gallery")
-            }
-        })
-
-        layout.addView(makeSpace(14))
+        layout.addView(space(13))
 
         layout.addView(makeCard(
             "Safe Folder",
@@ -352,35 +345,41 @@ class MainActivity : AppCompatActivity() {
         return scroll
     }
 
-    private fun buildGallery(): View {
+    private fun buildGallery(videosOnly: Boolean): View {
         val scroll = ScrollView(this)
 
-        val outer = LinearLayout(this).apply {
+        val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(20))
+            setPadding(dp(15), dp(20), dp(15), dp(20))
         }
 
-        outer.addView(makeText(
-            "Your Gallery",
+        val items = if (videosOnly) {
+            mediaItems.filter { it.isVideo }
+        } else {
+            mediaItems
+        }
+
+        layout.addView(label(
+            if (videosOnly) "Your Videos" else "Your Gallery",
             27,
-            whiteColor,
+            white,
             true
         ))
 
-        outer.addView(makeText(
-            "${mediaItems.size} photos and videos",
-            14,
-            grayColor,
+        layout.addView(label(
+            "${items.size} items",
+            13,
+            muted,
             false
         ))
 
-        outer.addView(makeSpace(18))
+        layout.addView(space(15))
 
-        if (mediaItems.isEmpty()) {
-            outer.addView(makeText(
-                "No photos or videos found.",
+        if (items.isEmpty()) {
+            layout.addView(label(
+                "Nothing here yet.",
                 16,
-                grayColor,
+                muted,
                 false
             ))
         } else {
@@ -389,83 +388,122 @@ class MainActivity : AppCompatActivity() {
                 useDefaultMargins = false
             }
 
-            mediaItems.forEachIndexed { index, item ->
+            items.forEach { item ->
                 val frame = FrameLayout(this).apply {
-                    setBackgroundColor(cardColor)
+                    setBackgroundColor(panel)
                 }
 
                 val image = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageURI(item.uri)
-                    layoutParams = FrameLayout.LayoutParams(
-                        -1, -1
+                    setBackgroundColor(panel)
+                    tag = item.uri.toString()
+                }
+
+                frame.addView(
+                    image,
+                    FrameLayout.LayoutParams(-1, -1)
+                )
+
+                if (item.isVideo) {
+                    val play = TextView(this).apply {
+                        text = "▶"
+                        textSize = 18f
+                        setTextColor(white)
+                        gravity = Gravity.CENTER
+                        setBackgroundColor(0x66000000)
+                    }
+
+                    frame.addView(
+                        play,
+                        FrameLayout.LayoutParams(
+                            dp(38),
+                            dp(38),
+                            Gravity.CENTER
+                        )
                     )
                 }
 
-                frame.addView(image)
-
-                if (item.isVideo) {
-                    val videoLabel = TextView(this).apply {
-                        text = "▶"
-                        textSize = 17f
-                        setTextColor(whiteColor)
-                        gravity = Gravity.CENTER
-                        setBackgroundColor(0x66000000)
-                        layoutParams = FrameLayout.LayoutParams(
-                            dp(34), dp(34), Gravity.CENTER
-                        )
-                    }
-                    frame.addView(videoLabel)
-                }
-
                 frame.setOnClickListener {
-                    openViewer(index)
+                    val index = mediaItems.indexOf(item)
+                    if (index >= 0) openViewer(index)
                 }
 
                 val params = GridLayout.LayoutParams().apply {
                     width = 0
                     height = dp(125)
                     columnSpec = GridLayout.spec(
-                        GridLayout.UNDEFINED, 1f
+                        GridLayout.UNDEFINED,
+                        1f
                     )
                     setMargins(dp(3), dp(3), dp(3), dp(3))
                 }
 
                 grid.addView(frame, params)
+                loadThumbnail(item, image, 320)
             }
 
-            outer.addView(grid)
+            layout.addView(grid)
         }
 
-        scroll.addView(outer)
+        scroll.addView(layout)
         return scroll
     }
 
-    private fun buildPlaceholder(
-        heading: String,
-        description: String
-    ): View {
+    private fun loadThumbnail(
+        item: MediaItem,
+        image: ImageView,
+        requestedSize: Int
+    ) {
+        val key = item.uri.toString()
+        image.tag = key
+
+        executor.execute {
+            val bitmap = try {
+                if (Build.VERSION.SDK_INT >= 29) {
+                    contentResolver.loadThumbnail(
+                        item.uri,
+                        Size(requestedSize, requestedSize),
+                        null
+                    )
+                } else if (item.isVideo) {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Video.Thumbnails.getThumbnail(
+                        contentResolver,
+                        item.id,
+                        MediaStore.Video.Thumbnails.MINI_KIND,
+                        null
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaStore.Images.Thumbnails.getThumbnail(
+                        contentResolver,
+                        item.id,
+                        MediaStore.Images.Thumbnails.MINI_KIND,
+                        null
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            runOnUiThread {
+                if (image.tag == key && bitmap != null) {
+                    image.setImageBitmap(bitmap)
+                }
+            }
+        }
+    }
+
+    private fun placeholder(title: String, subtitle: String): View {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+            setPadding(dp(20), dp(20), dp(20), dp(20))
         }
 
-        layout.addView(makeText(
-            heading,
-            27,
-            whiteColor,
-            true
-        ))
-
-        layout.addView(makeSpace(12))
-
-        layout.addView(makeText(
-            description,
-            15,
-            grayColor,
-            false
-        ))
+        layout.addView(label(title, 27, white, true))
+        layout.addView(space(12))
+        layout.addView(label(subtitle, 14, muted, false))
 
         return layout
     }
@@ -474,47 +512,30 @@ class MainActivity : AppCompatActivity() {
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(5), dp(9), dp(5), dp(9))
-            setBackgroundColor(Color.rgb(19, 23, 36))
+            setPadding(dp(4), dp(8), dp(4), dp(8))
+            setBackgroundColor(Color.rgb(18, 22, 35))
         }
 
         val tabs = listOf(
-            "Home" to "⌂",
-            "Gallery" to "▦",
-            "Studio" to "✦",
-            "Player" to "▶",
-            "Safe" to "◇"
+            Triple("Home", "⌂", "Home"),
+            Triple("Gallery", "▦", "Gallery"),
+            Triple("Studio", "✦", "Studio"),
+            Triple("Player", "▶", "Player"),
+            Triple("Safe", "◇", "Safe")
         )
 
-        tabs.forEach { (name, symbol) ->
+        tabs.forEach { tab ->
+            val name = tab.first
+            val color = if (currentPage == name) accent else muted
+
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4), dp(5), dp(4), dp(5))
-                layoutParams = LinearLayout.LayoutParams(
-                    0, dp(55), 1f
-                )
+                layoutParams = LinearLayout.LayoutParams(0, dp(55), 1f)
             }
 
-            val color = if (currentPage == name) {
-                accentColor
-            } else {
-                grayColor
-            }
-
-            item.addView(makeText(
-                symbol,
-                21,
-                color,
-                true
-            ))
-
-            item.addView(makeText(
-                name,
-                10,
-                color,
-                currentPage == name
-            ))
+            item.addView(label(tab.second, 21, color, true))
+            item.addView(label(name, 10, color, currentPage == name))
 
             item.setOnClickListener {
                 showPage(name)
@@ -528,7 +549,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun openViewer(index: Int) {
         if (index !in mediaItems.indices) return
-
         currentIndex = index
         showViewer()
     }
@@ -536,36 +556,35 @@ class MainActivity : AppCompatActivity() {
     private fun showViewer() {
         if (currentIndex !in mediaItems.indices) return
 
-        handler.removeCallbacks(hideControls)
+        handler.removeCallbacks(hideRunnable)
         videoView?.stopPlayback()
         videoView = null
 
         val item = mediaItems[currentIndex]
 
         window.decorView.systemUiVisibility =
-            (View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
 
-        val mediaView: View
+        val media: View
 
         if (item.isVideo) {
             val player = VideoView(this).apply {
                 setBackgroundColor(Color.BLACK)
                 setVideoURI(item.uri)
-                setOnPreparedListener { mediaPlayer ->
-                    mediaPlayer.isLooping = false
+
+                setOnPreparedListener {
                     start()
                     updatePlayButton()
-                    scheduleHideControls()
+                    scheduleHide()
                 }
+
                 setOnCompletionListener {
                     updatePlayButton()
                     showControls()
@@ -573,131 +592,140 @@ class MainActivity : AppCompatActivity() {
             }
 
             videoView = player
-            mediaView = player
-
-            root.addView(
-                player,
-                FrameLayout.LayoutParams(-1, -1)
-            )
+            media = player
         } else {
             val image = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 setBackgroundColor(Color.BLACK)
-                setImageURI(item.uri)
             }
 
-            mediaView = image
+            media = image
 
-            root.addView(
-                image,
-                FrameLayout.LayoutParams(-1, -1)
-            )
+            executor.execute {
+                val bitmap = try {
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        contentResolver.loadThumbnail(
+                            item.uri,
+                            Size(1600, 1600),
+                            null
+                        )
+                    } else {
+                        if (item.isVideo) null else {
+                            @Suppress("DEPRECATION")
+                            MediaStore.Images.Thumbnails.getThumbnail(
+                                contentResolver,
+                                item.id,
+                                MediaStore.Images.Thumbnails.MINI_KIND,
+                                null
+                            )
+                        }
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+
+                runOnUiThread {
+                    if (currentIndex in mediaItems.indices &&
+                        mediaItems[currentIndex].uri == item.uri &&
+                        bitmap != null
+                    ) {
+                        image.setImageBitmap(bitmap)
+                    }
+                }
+            }
         }
 
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0x99000000.toInt())
-        }
-
-        viewerControls = controls
-
-        val top = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-
-        val close = makeText("‹", 32, whiteColor, true)
-        close.setPadding(dp(8), 0, dp(18), 0)
-        close.setOnClickListener {
-            exitViewer()
-        }
-
-        top.addView(close)
-
-        viewerTitle = makeText(
-            item.name,
-            14,
-            whiteColor,
-            true
+        root.addView(
+            media,
+            FrameLayout.LayoutParams(-1, -1)
         )
 
-        top.addView(
-            viewerTitle,
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundColor(0x88000000.toInt())
+        }
+
+        val close = label("‹", 34, white, true).apply {
+            setPadding(dp(8), 0, dp(20), 0)
+            setOnClickListener { exitViewer() }
+        }
+
+        topBar.addView(close)
+
+        val title = label(item.name, 14, white, true)
+        topBar.addView(
+            title,
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        controls.addView(top)
+        val counter = label(
+            "${currentIndex + 1}/${mediaItems.size}",
+            12,
+            muted,
+            false
+        )
+        topBar.addView(counter)
 
-        if (item.isVideo) {
-            val bottom = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(dp(10), dp(12), dp(10), dp(12))
-            }
-
-            playButton = makeText(
-                "Ⅱ",
-                24,
-                whiteColor,
-                true
+        root.addView(
+            topBar,
+            FrameLayout.LayoutParams(
+                -1,
+                -2,
+                Gravity.TOP
             )
-
-            playButton?.setPadding(
-                dp(22), dp(8), dp(22), dp(8)
-            )
-
-            playButton?.setOnClickListener {
-                togglePlayback()
-            }
-
-            bottom.addView(playButton)
-
-            controls.addView(bottom)
-        }
-
-        val controlParams = FrameLayout.LayoutParams(
-            -1,
-            -2,
-            Gravity.TOP
         )
 
-        root.addView(controls, controlParams)
+        controls = topBar
 
         if (item.isVideo) {
-            val bottomControls = controls.getChildAt(1)
-            val params = bottomControls.layoutParams as FrameLayout.LayoutParams
-            params.gravity = Gravity.BOTTOM
-            bottomControls.layoutParams = params
+            val bottomBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(dp(15), dp(14), dp(15), dp(14))
+                setBackgroundColor(0x88000000.toInt())
+            }
+
+            val play = label("Ⅱ", 25, white, true).apply {
+                gravity = Gravity.CENTER
+                setPadding(dp(28), dp(5), dp(28), dp(5))
+                setOnClickListener { togglePlayback() }
+            }
+
+            playButton = play
+            bottomBar.addView(play)
+
+            root.addView(
+                bottomBar,
+                FrameLayout.LayoutParams(
+                    -1,
+                    -2,
+                    Gravity.BOTTOM
+                )
+            )
+        } else {
+            playButton = null
         }
 
         val detector = GestureDetector(
             this,
             object : GestureDetector.SimpleOnGestureListener() {
 
-                override fun onDown(e: MotionEvent): Boolean {
-                    return true
-                }
+                override fun onDown(e: MotionEvent): Boolean = true
 
-                override fun onSingleTapConfirmed(
-                    e: MotionEvent
-                ): Boolean {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                     toggleControls()
                     return true
                 }
 
-                override fun onDoubleTap(
-                    e: MotionEvent
-                ): Boolean {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
                     if (item.isVideo) {
-                        val half = mediaView.width / 2f
-                        if (e.x < half) {
+                        if (e.x < media.width / 2f) {
                             seekVideo(-5000)
                         } else {
                             seekVideo(5000)
                         }
-                    } else {
-                        toggleControls()
                     }
                     return true
                 }
@@ -725,7 +753,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        mediaView.setOnTouchListener { _, event ->
+        media.setOnTouchListener { _, event ->
             detector.onTouchEvent(event)
             true
         }
@@ -736,7 +764,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun moveMedia(direction: Int) {
         val next = currentIndex + direction
-
         if (next in mediaItems.indices) {
             currentIndex = next
             showViewer()
@@ -744,27 +771,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleControls() {
-        val controls = viewerControls ?: return
+        val current = controls ?: return
 
-        if (controls.visibility == View.VISIBLE) {
-            handler.removeCallbacks(hideControls)
-            controls.visibility = View.GONE
+        if (current.visibility == View.VISIBLE) {
+            handler.removeCallbacks(hideRunnable)
+            current.visibility = View.GONE
         } else {
             showControls()
         }
     }
 
     private fun showControls() {
-        viewerControls?.visibility = View.VISIBLE
-        updatePlayButton()
-        scheduleHideControls()
+        controls?.visibility = View.VISIBLE
+
+        val item = mediaItems.getOrNull(currentIndex)
+        if (item?.isVideo == true) {
+            handler.removeCallbacks(hideRunnable)
+            scheduleHide()
+        }
     }
 
-    private fun scheduleHideControls() {
-        handler.removeCallbacks(hideControls)
+    private fun scheduleHide() {
+        handler.removeCallbacks(hideRunnable)
 
         if (videoView?.isPlaying == true) {
-            handler.postDelayed(hideControls, 3500)
+            handler.postDelayed(hideRunnable, 3500)
         }
     }
 
@@ -778,7 +809,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         updatePlayButton()
-        scheduleHideControls()
+        scheduleHide()
     }
 
     private fun updatePlayButton() {
@@ -789,125 +820,108 @@ class MainActivity : AppCompatActivity() {
     private fun seekVideo(amount: Int) {
         val player = videoView ?: return
 
-        val newPosition = (
-            player.currentPosition + amount
-        ).coerceAtLeast(0)
-
         val duration = player.duration
+        val position = (player.currentPosition + amount).coerceAtLeast(0)
 
         if (duration > 0) {
-            player.seekTo(newPosition.coerceAtMost(duration))
+            player.seekTo(position.coerceAtMost(duration))
         } else {
-            player.seekTo(newPosition)
+            player.seekTo(position)
         }
 
         showControls()
     }
 
     private fun exitViewer() {
-        handler.removeCallbacks(hideControls)
+        handler.removeCallbacks(hideRunnable)
         videoView?.stopPlayback()
         videoView = null
-        viewerControls = null
+        controls = null
         playButton = null
-        viewerTitle = null
 
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
         showPage(currentPage)
     }
 
-    private fun makeText(
-        value: String,
-        size: Int,
-        color: Int,
-        bold: Boolean
-    ): TextView {
-        return TextView(this).apply {
-            text = value
-            textSize = size.toFloat()
-            setTextColor(color)
-            if (bold) {
-                setTypeface(null, android.graphics.Typeface.BOLD)
-            }
-            gravity = Gravity.CENTER_VERTICAL
-        }
-    }
-
-    private fun makeButton(
-        value: String,
-        action: () -> Unit
-    ): TextView {
-        return TextView(this).apply {
-            text = value
-            textSize = 16f
-            setTextColor(whiteColor)
-            gravity = Gravity.CENTER
-            setPadding(dp(20), dp(14), dp(20), dp(14))
-            setBackgroundColor(accentColor)
-            setOnClickListener { action() }
-        }
-    }
-
     private fun makeCard(
-        heading: String,
-        description: String,
+        title: String,
+        subtitle: String,
         symbol: String,
         action: () -> Unit
     ): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(17), dp(17), dp(17), dp(17))
-            setBackgroundColor(cardColor)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            setBackgroundColor(panel)
             isClickable = true
             isFocusable = true
         }
 
-        val icon = makeText(
-            symbol,
-            27,
-            accentColor,
-            true
-        )
-
-        icon.gravity = Gravity.CENTER
         card.addView(
-            icon,
-            LinearLayout.LayoutParams(dp(48), dp(48))
+            label(symbol, 28, accent, true),
+            LinearLayout.LayoutParams(dp(50), dp(50))
         )
 
-        val textLayout = LinearLayout(this).apply {
+        val textBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), 0, 0, 0)
+            setPadding(dp(13), 0, 0, 0)
         }
 
-        textLayout.addView(makeText(
-            heading,
-            17,
-            whiteColor,
-            true
-        ))
-
-        textLayout.addView(makeText(
-            description,
-            12,
-            grayColor,
-            false
-        ))
+        textBox.addView(label(title, 17, white, true))
+        textBox.addView(label(subtitle, 12, muted, false))
 
         card.addView(
-            textLayout,
+            textBox,
             LinearLayout.LayoutParams(0, -2, 1f)
         )
 
-        card.setOnClickListener { action() }
+        card.addView(label("›", 25, muted, false))
 
+        card.setOnClickListener { action() }
         return card
     }
 
-    private fun makeSpace(height: Int): View {
+    private fun button(
+        text: String,
+        action: () -> Unit
+    ): View {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 16f
+            setTextColor(white)
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(14), dp(20), dp(14))
+            setBackgroundColor(accent)
+            setOnClickListener { action() }
+        }
+    }
+
+    private fun label(
+        text: String,
+        size: Int,
+        color: Int,
+        bold: Boolean
+    ): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = size.toFloat()
+            setTextColor(color)
+            gravity = Gravity.CENTER_VERTICAL
+            if (bold) {
+                setTypeface(
+                    null,
+                    android.graphics.Typeface.BOLD
+                )
+            }
+        }
+    }
+
+    private fun space(height: Int): View {
         return View(this).apply {
             layoutParams = LinearLayout.LayoutParams(
-                1, dp(height)
+                1,
+                dp(height)
             )
         }
     }
@@ -916,8 +930,9 @@ class MainActivity : AppCompatActivity() {
         return (value * resources.displayMetrics.density).toInt()
     }
 
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (videoView != null || viewerControls != null) {
+        if (videoView != null || controls != null) {
             exitViewer()
         } else if (currentPage != "Home") {
             showPage("Home")
@@ -929,13 +944,14 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         videoView?.pause()
-        handler.removeCallbacks(hideControls)
+        handler.removeCallbacks(hideRunnable)
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(hideControls)
+        handler.removeCallbacks(hideRunnable)
         videoView?.stopPlayback()
         videoView = null
+        executor.shutdownNow()
         super.onDestroy()
     }
 }
