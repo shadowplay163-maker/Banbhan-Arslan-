@@ -1,15 +1,24 @@
 
 package com.example.helloworld
 
-import android.os.Bundle
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
+import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
 
@@ -21,6 +30,15 @@ class MainActivity : AppCompatActivity() {
     private val accent = Color.rgb(185, 165, 255)
     private val white = Color.WHITE
     private val muted = Color.rgb(155, 153, 175)
+
+    private val permissionCode = 100
+
+    data class MediaItem(
+        val id: Long,
+        val uri: Uri,
+        val isVideo: Boolean,
+        val dateAdded: Long
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,7 +56,11 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(
             scroll,
-            LinearLayout.LayoutParams(0, 0, 1f)
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
         )
 
         val nav = LinearLayout(this)
@@ -76,10 +98,7 @@ class MainActivity : AppCompatActivity() {
             button.setOnClickListener {
                 when (tab) {
                     "Home" -> showHome()
-                    "Gallery" -> showPage(
-                        "Gallery",
-                        "Your photos and videos will appear here."
-                    )
+                    "Gallery" -> openGallery()
                     "Studio" -> showPage(
                         "Banbhan Studio",
                         "Your video editing workspace."
@@ -95,6 +114,221 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun openGallery() {
+        val permission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        )
+
+        if (permission == PackageManager.PERMISSION_GRANTED) {
+            showGallery()
+        } else {
+            requestPermissions(
+                arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE),
+                permissionCode
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        )
+
+        if (requestCode == permissionCode) {
+            if (grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            ) {
+                showGallery()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Gallery permission is needed to show your media.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun showGallery() {
+        content.removeAllViews()
+
+        addText("BANBHAN", 14f, accent, true)
+        addSpace(20)
+        addText("Your Gallery", 28f, white, true)
+        addSpace(8)
+        addText("Photos and videos on your phone", 14f, muted, false)
+        addSpace(20)
+
+        val mediaItems = loadMedia()
+
+        if (mediaItems.isEmpty()) {
+            addText(
+                "No photos or videos found.",
+                16f,
+                muted,
+                false
+            )
+            return
+        }
+
+        val grid = GridLayout(this)
+        grid.columnCount = 3
+
+        val screenWidth = resources.displayMetrics.widthPixels
+        val itemSize = (screenWidth - 48) / 3
+
+        for (item in mediaItems) {
+            val imageView = ImageView(this)
+
+            imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+            imageView.setBackgroundColor(cardBg)
+
+            try {
+                if (item.isVideo) {
+                    @Suppress("DEPRECATION")
+                    imageView.setImageBitmap(
+                        MediaStore.Video.Thumbnails.getThumbnail(
+                            contentResolver,
+                            item.id,
+                            MediaStore.Video.Thumbnails.MINI_KIND,
+                            null
+                        )
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    imageView.setImageBitmap(
+                        MediaStore.Images.Thumbnails.getThumbnail(
+                            contentResolver,
+                            item.id,
+                            MediaStore.Images.Thumbnails.MINI_KIND,
+                            null
+                        )
+                    )
+                }
+            } catch (e: Exception) {
+                imageView.setBackgroundColor(cardBg)
+            }
+
+            val params = GridLayout.LayoutParams()
+            params.width = itemSize
+            params.height = itemSize
+            params.setMargins(2, 2, 2, 2)
+
+            grid.addView(imageView, params)
+
+            imageView.setOnClickListener {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW)
+                    intent.setDataAndType(
+                        item.uri,
+                        if (item.isVideo) "video/*" else "image/*"
+                    )
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        this,
+                        "Unable to open this media.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+
+        content.addView(grid)
+    }
+
+    private fun loadMedia(): ArrayList<MediaItem> {
+        val mediaList = ArrayList<MediaItem>()
+
+        val imageUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+
+        val imageProjection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DATE_ADDED
+        )
+
+        val imageCursor = contentResolver.query(
+            imageUri,
+            imageProjection,
+            null,
+            null,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        )
+
+        imageCursor?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Images.Media._ID
+            )
+            val dateColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Images.Media.DATE_ADDED
+            )
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn)
+                val date = cursor.getLong(dateColumn)
+
+                val uri = Uri.withAppendedPath(
+                    imageUri,
+                    id.toString()
+                )
+
+                mediaList.add(
+                    MediaItem(id, uri, false, date)
+                )
+            }
+        }
+
+        val videoUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+
+        val videoProjection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DATE_ADDED
+        )
+
+        val videoCursor = contentResolver.query(
+            videoUri,
+            videoProjection,
+            null,
+            null,
+            "${MediaStore.Video.Media.DATE_ADDED} DESC"
+        )
+
+        videoCursor?.use { cursor ->
+            val idColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Video.Media._ID
+            )
+            val dateColumn = cursor.getColumnIndexOrThrow(
+                MediaStore.Video.Media.DATE_ADDED
+            )
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idColumn)
+                val date = cursor.getLong(dateColumn)
+
+                val uri = Uri.withAppendedPath(
+                    videoUri,
+                    id.toString()
+                )
+
+                mediaList.add(
+                    MediaItem(id, uri, true, date)
+                )
+            }
+        }
+
+        mediaList.sortByDescending { it.dateAdded }
+
+        return mediaList
     }
 
     private fun showHome() {
@@ -171,10 +405,7 @@ class MainActivity : AppCompatActivity() {
 
         content.addView(
             space,
-            LinearLayout.LayoutParams(
-                1,
-                height
-            )
+            LinearLayout.LayoutParams(1, height)
         )
     }
 
